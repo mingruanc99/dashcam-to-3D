@@ -3,11 +3,13 @@
 Cần server CARLA đang chạy (CarlaUnreal.exe, cổng 2000).
 
     python -m carla_sim.run scenarios/handmade/lead_brake.json --mode M3
-    python -m carla_sim.run scenarios/handmade/cut_in.json --mode M2 --video runs/cut_in.mp4
+    python -m carla_sim.run scenarios/handmade/cut_in.json --mode M2 --video
     python -m carla_sim.run scenarios/generated/clip02.json --mode M3 --map Town12 --no-render
     python -m carla_sim.run scenarios/handmade/cut_in.json --mode M2 --preset than_trong --set longitudinal.time_gap=2.5
 
-Kết quả: <out>/report.json (thêm mục "carla"), <out>/log.parquet, <out>/video.mp4 nếu có --video.
+Kết quả: <out>/report.json (thêm mục "carla"), <out>/log.parquet.
+--video không kèm đường dẫn thì ghi vào "demo videos/carla/<tên>_<mode>_chase.mp4" ở gốc repo (cùng kiểu tên với
+"demo videos/unity/"), file .mp4 đi qua Git LFS.
 Map đổi thì server phải load lại (~30 s). Đoạn đường chọn cho scenario được cache ở carla_sim/segments.json.
 """
 
@@ -31,6 +33,7 @@ from .world import CarlaSimulator
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_MAP = "Town12"
+DEMO_DIR = os.path.join(os.path.dirname(ROOT), "demo videos", "carla")
 
 
 def connect(host: str = "127.0.0.1", port: int = 2000, map_name: str | None = DEFAULT_MAP, timeout: float = 120.0):
@@ -65,7 +68,7 @@ def main(argv=None):
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=2000)
     ap.add_argument("--out")
-    ap.add_argument("--video", nargs="?", const="", help="quay camera bám đuôi ra mp4 (mặc định <out>/video.mp4)")
+    ap.add_argument("--video", nargs="?", const="", help='quay camera bám đuôi ra mp4 (mặc định "demo videos/carla/<tên>_<mode>_chase.mp4")')
     ap.add_argument("--camera-profile", default="Dashcam",
                     help="profile hậu kỳ của camera video: Dashcam, AutomotiveHDRClean, Cinematic, GoPro...")
     ap.add_argument("--no-render", action="store_true", help="tắt render cho nhanh (không quay video được)")
@@ -92,7 +95,9 @@ def main(argv=None):
     name = os.path.splitext(os.path.basename(a.scenario))[0]
     out = a.out or os.path.join(ROOT, "runs", f"{name}_{a.mode}_carla")
     os.makedirs(out, exist_ok=True)
-    video = None if a.video is None else (a.video or os.path.join(out, "video.mp4"))
+    video = None if a.video is None else (a.video or os.path.join(DEMO_DIR, f"{name}_{a.mode}_chase.mp4"))
+    if video:
+        os.makedirs(os.path.dirname(os.path.abspath(video)), exist_ok=True)
     if video and a.no_render:
         ap.error("--video cần render")
     client = connect(a.host, a.port, a.map)

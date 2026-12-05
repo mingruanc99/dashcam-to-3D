@@ -22,7 +22,7 @@ Các lệnh dưới đây chạy trong `Code/`:
 # Một scenario, mode giống sim 2D (M1–M4)
 python -m carla_sim.run scenarios/handmade/lead_brake.json --mode M3
 
-# Quay video camera bám đuôi (runs/<tên>_<mode>_carla/video.mp4)
+# Quay video camera bám đuôi ("demo videos/carla/<tên>_<mode>_chase.mp4" ở gốc repo)
 python -m carla_sim.run scenarios/handmade/cut_in.json --mode M2 --video
 
 # So sim 2D với CARLA cho mọi scenario, chạy CARLA 2 lần để kiểm tra tất định
