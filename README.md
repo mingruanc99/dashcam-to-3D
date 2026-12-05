@@ -41,6 +41,7 @@ Video dashcam ──▶ Code/pipeline/ ──▶ scenario.json ◀── Code/sc
 | Sim 2D + chấm điểm: tất định, các mode M1–M4 | Ổn, nhưng đừng tin score một mình (B20) |
 | Bridge Unity ↔ AV Python | Ổn |
 | Unity: dựng đường, xe, cảm biến, vật lý RCC | Hình tạm, vật lý RCC không tất định (B37) |
+| CARLA 1.0 (UE5): map Town12 có sẵn, ego vật lý Chaos, so với sim 2D | Chạy được mọi scenario M1–M4. Kịch bản sát ngưỡng còn rẽ nhánh (B42, B43) |
 
 Giải thích đầy đủ ở [`Code/docs/HE_THONG.md`](Code/docs/HE_THONG.md). Kế hoạch tổng thể ở [`Code/PLAN.md`](Code/PLAN.md).
 
@@ -65,6 +66,17 @@ Pipeline từ video thì cần tự có video và weight YOLO (không có trong 
 ```bash
 python -m pipeline.run --video <video.mp4> --start 29.6 --duration 21 --camera data/calib/clip02_fit.yaml \
     --name clip02 --straight --obstacles --debug-video
+```
+
+## Chạy phần CARLA (UE5)
+
+Cần bản đóng gói CARLA 1.0 cho Windows (`https://downloads.carlasim.com/Windows/CARLA_1.0.zip`, GitHub chỉ có source) và wheel `carla` của gói đó trong `.venv`. Chi tiết ở [`Code/docs/CARLA.md`](Code/docs/CARLA.md).
+
+```bash
+<CARLA>\CarlaUnreal.exe -windowed -ResX=1280 -ResY=720       # lần đầu mất ~5 phút biên dịch shader
+cd Code
+python -m carla_sim.run scenarios/handmade/lead_brake.json --mode M3 --video
+python -m carla_sim.compare --modes M2 M3 --repeat 2 --no-render  # so với sim 2D
 ```
 
 ## Chạy phần Unity

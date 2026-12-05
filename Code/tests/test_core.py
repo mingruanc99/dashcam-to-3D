@@ -81,7 +81,12 @@ def test_examples_valid(examples):
 def test_av_handles_lead_brake(examples, mode):
     from sim.run import run
     sim, rep = run(examples[0], mode)
-    assert rep["safety"]["collisions"] == 0
+    if mode == "M2":
+        # Giống video mẫu (BUG_LOG B44): ở M2 xe máy #2 chạy theo log, không phản ứng, nên tông đuôi ego
+        cols = rep["safety"]["collision_details"]
+        assert [(c["id"], c["zone"], c["agent_mode"]) for c in cols] == [(2, "rear", "log_replay")]
+    else:
+        assert rep["safety"]["collisions"] == 0
     assert rep["safety"]["red_light_violations"] == 0
     assert rep["progress"]["ratio"] > 0.9
 

@@ -47,6 +47,12 @@ Trạng thái gồm 🟢 đã sửa (có bằng chứng), 🟡 vá tạm, 🔴 c
 | B36 | Unity | ScenarioPlayer không đọc `events`, scene jaywalker không có người đi bộ | 🟢 NPC qua bridge (events kiểu cũ vẫn chưa đọc) |
 | B37 | RCC + planner | Cùng input, RCC cho 2 kết cục khác nhau (hủy đổi làn hay không) | 🔴 |
 | B38 | Unity vs sim 2D | `cut_in` M2 kinematic: Unity báo 1 va chạm, sim Python báo 0 (cách nhau 0.23 m) | 🔴 chưa rõ nguyên nhân |
+| B39 | CARLA | `Transform.transform(p)` của CARLA 1.0 sửa luôn `p`: tâm hộp ego cộng dồn tọa độ thế giới mỗi bước | 🟢 truyền bản sao |
+| B40 | CARLA | Agent kinematic đẩy ego sau va chạm (giống B32), gia tốc nhảy −15 m/s², jerk 220 m/s³ | 🟢 tắt va chạm agent sau lần chạm mesh đầu |
+| B41 | CARLA | Làn căn theo map kéo dài 40 m về sau, NPC đặt theo `s0` bị dời lùi 40 m (ego húc NPC lúc chạy đà) | 🟢 giữ gốc s = 0 |
+| B42 | CARLA | Sync mode gần tất định: 2/3 lần trùng (< 1 cm), 1/3 lệch 0.24 m từ t = 0.2 s; va chạm khuếch đại thành 3 m | 🔴 chạy `--repeat` |
+| B43 | CARLA vs sim 2D | `wrong_way`: CARLA va chạm (t = 8.7 s), sim 2D suýt chạm (0.043 m). Rẽ nhánh do vật lý thật, cùng kiểu B37/B38 | ⚪ kịch bản sát ngưỡng |
+| B44 | test | `test_av_handles_lead_brake[M2]` fail sẵn ở v0.1: test đòi 0 va chạm, nhưng từ B33/B34 sim 2D có va chạm đuôi t = 22.75 s với xe máy log_replay | 🟢 test theo video mẫu |
 | B16 | buildphase | `SahiDetector` dùng `half=True`, ultralytics 8.4 báo deprecated ở mỗi lần gọi | 🟡 tắt half bên adastest |
 
 Test hiện tại (`pytest tests`): **9 passed, 1 failed** (`test_av_handles_lead_brake[M2]`, xem B12).
@@ -500,3 +506,45 @@ Riêng va chạm với ego thì có hiệu ứng: `ScenarioPlayer.StartCrash` / 
 - **Cách kiểm:** in `collider.bounds.size` của xe `cutter` và so với `size` trong scenario, rồi in `t` va chạm trong `Logs/adas_collisions.csv` (file này bị ghi đè sau mỗi kịch bản, nên phải chạy riêng `cut_in`).
 - **Hệ quả:** với kịch bản sát ngưỡng, số va chạm giữa hai sim không so trực tiếp được. Nên báo kèm min_distance.
 
+
+## Chuyển sang CARLA 1.0 (UE5.8): các bug B39–B44
+
+**Đã làm** (xem `docs/CARLA.md`): `carla_sim/` chạy cùng vòng lặp `sim/world.py` (ghi đè `Simulator.advance_ego`). AV, agent, NPC, đèn, va chạm hộp và metrics vẫn ở Python, còn CARLA lo vật lý ego (Chaos) và phần hình.
+Scenario được đặt lên một đoạn cao tốc thật của Town12 qua `RoadWarp`: (x, y) → Frenet (s, d) trên `l_ego` → làn CARLA tại cùng (s, d).
+Bộ điều khiển cấp thấp giống `RccDriver.cs`: `u = a/A_max + kp·(a − a_đo)/A_thr + ki·∫(a − a_đo)dt`, `steer = −δ/δ_max` (δ_max đọc từ `physics_control.wheels`).
+
+### B39: 🟢 `Transform.transform()` sửa luôn đối số
+- **Hiện tượng:** `lead_brake` M2: x của ego = −2204 (tọa độ thế giới) rồi nhảy tới 23463, 42289...; `lane_excess` hàng chục nghìn mét.
+- **Nguyên nhân:** `c = tf.transform(self.bb.location)`. Trong CARLA 1.0, `Transform.transform(p)` vừa trả về điểm đã biến đổi vừa **ghi đè `p`**. `bb.location` là tham chiếu vào bounding box đã lưu, nên mỗi bước tâm hộp bị cộng thêm pose của xe.
+  Kiểm bằng: `p = Location(1,0,0); tf.transform(p)` → `p` thành `(100, 201, 3)`.
+- **Sửa** (`carla_sim/world.py:_read_ego`): truyền `carla.Location(bl.x, bl.y, bl.z)` mới mỗi lần.
+
+### B40: 🟢 Agent kinematic đẩy ego sau va chạm
+- **Hiện tượng:** `lead_brake` M2, sau khi xe máy #2 tông đuôi lúc t = 22.6 s, gia tốc ego dao động từ −14.9 tới +3 m/s², jerk tối đa 219.7 m/s³, `hard_brakes` = 3, và có thêm va chạm với `static.road`.
+- **Nguyên nhân:** giống B32. Agent tắt physics nhưng vẫn có collider, được `set_transform` theo log với khối lượng vô hạn.
+- **Sửa:** `_ghost_collided()`: agent nào đã chạm **mesh** ego (`sensor.other.collision`) thì `set_collisions(False)`. Chỉ tắt sau khi mesh chạm, không theo hộp L×W, để vẫn đo được va chạm mesh và đối chiếu với va chạm hộp.
+  Sau khi sửa: max_decel 6.86, jerk tối đa 39, score 0.208, bằng sim 2D.
+
+### B41: 🟢 Căn làn theo map làm lệch `s0` của NPC
+- **Hiện tượng:** `brake_check`: ego trong CARLA đứng yên ở x = −20, v = 0, lệch 96 m so với sim 2D. Sim 2D lại có score 1.0 vì xe `lead` nằm phía sau ego.
+- **Nguyên nhân:** `RoadFit._aligned_lanes` lấy tâm làn CARLA trên cả đoạn đường đã tìm, gồm `pre = 40 m` chạy đà, nên centerline bắt đầu ở x = −60 thay vì −20. `ScriptedAgent` đặt NPC tại `s0` tính từ đầu làn, nên `lead` (s0 = 45) bị dời từ x = 25 về x = −15, ngay chỗ ego chạy đà, và ego húc vào nó.
+- **Sửa:** cắt làn đã căn tại hình chiếu điểm đầu và điểm cuối của làn gốc (`s_a`, `s_b`), nên gốc s = 0 và độ dài giữ nguyên.
+  Sau khi sửa, `brake_check` lệch ego trung bình 1.26 m, tối đa 1.99 m.
+- **Bài học:** mọi kịch bản có NPC (`cut_in`, `jaywalker`, `red_light_runner`, `wrong_way`) đều bị lỗi này. Hai kịch bản không có NPC (`lead_brake`, `clip02`) thì khớp, nên lúc đầu tưởng phần đặt đường đã đúng.
+
+### B42: 🔴 CARLA sync mode chưa tất định hoàn toàn
+- **Hiện tượng:** `lead_brake` M2, 3 lần chạy liền. Lần 0 và lần 2 lệch tối đa 0.009 m. Lần 0 và lần 1 lệch tối đa 0.238 m, bắt đầu từ t = 0.2 s. Trong `compare --repeat 2`, độ lệch lên tới 3.0 m vì va chạm lúc 22.6 s khuếch đại nó. Các kịch bản khác lệch dưới 0.06 m.
+- **Nghi ngờ (chưa kiểm):** trạng thái đầu của Chaos (bánh xe, hộp số) sau đoạn chạy đà constant velocity, hoặc tile World Partition của Town12 nạp không đồng bộ ở lần chạy đầu sau khi connect.
+- **Hệ quả:** giống B37, kịch bản sát ngưỡng phải chạy nhiều lần (`--repeat`) và báo tỉ lệ.
+
+### B43: ⚪ `wrong_way`: CARLA va chạm, sim 2D suýt chạm
+- sim 2D có min_distance = 0.043 m và không va chạm. CARLA va chạm hộp lúc t = 8.70 s, va chạm mesh lúc t = 8.90 s. Trước va chạm, ego hai bên lệch tối đa 1.9 m.
+- **Đã kiểm** (`log` từng 0.5 s): (1) Sau đoạn chạy đà, v của CARLA tụt từ 13.88 xuống 13.78 trong giây đầu, nên ego chậm hơn khoảng 0.25 m.
+  (2) Khi phanh lúc 6 s, xe CARLA bám a_cmd gần như tức thời (a = −1.52 so với lệnh −1.59), còn mô hình 2D có trễ bậc 1 τ = 0.25 s (a = −0.93). Vì vậy lúc 8.05 s, v_CARLA = 8.82 so với 9.47 của 2D.
+  (3) Đánh lái né sang trái trong CARLA chậm hơn: y = 1.08 m so với 1.41 m lúc 8.05 s. Ego CARLA chậm hơn 1.2 m và lệch ngang ít hơn 0.33 m, nên chạm xe ngược chiều.
+- Không phải bug của phần chuyển đổi. Đây là kịch bản có khoảng hở dưới 5 cm, nên chỉ cần vật lý thật lệch một chút là kết cục đổi.
+
+### B44: 🟢 Test `lead_brake` M2 fail sẵn
+- `tests/test_core.py::test_av_handles_lead_brake[M2]` đòi `collisions == 0`, nhưng ở commit v0.1 sim 2D cho 1 va chạm (t = 22.75 s, xe máy #2 `log_replay`, `zone = rear`). Kết quả này đã ghi ở bảng "Kết quả sau khi sửa" của B33/B34, nhưng test chưa được cập nhật.
+- Đã kiểm bằng `git stash`: test vẫn fail khi chưa có code CARLA.
+- **Quyết định (cậu, 05/12):** video mẫu có va chạm này nên coi là kết quả đúng. Test M2 giờ đòi đúng 1 va chạm `(id 2, rear, log_replay)`; M3 vẫn đòi 0 va chạm.

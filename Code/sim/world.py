@@ -138,6 +138,16 @@ class Simulator:
             self._light_side[tl["id"]] = side
 
     # ---------------------------------------------------------------- vòng lặp
+    def advance_ego(self, cmd: dict | None, ego: dict, dt: float):
+        """Đưa ego từ t tới t+dt. Sim CARLA ghi đè hàm này để vật lý của CARLA lái xe (carla_sim/world.py)."""
+        if self.mode == "M1" or cmd is None:
+            nxt = self.ego_log.at(self.t + dt)
+            a_log = (nxt["v"] - self.ego.v) / dt
+            self.ego.x, self.ego.y, self.ego.yaw, self.ego.v = nxt["x"], nxt["y"], nxt["yaw"], nxt["v"]
+            self.ego.a, self.ego.yaw_rate = a_log, (nxt["yaw"] - ego["yaw"]) / dt
+        else:
+            self.ego.step(cmd["steer"], cmd["accel"], dt)
+
     def step(self):
         dt = self.dt
         ego_log = self.ego_log.at(self.t)
@@ -167,13 +177,7 @@ class Simulator:
             cmd = self.av.step(self.observation())
             av_ms = (time.perf_counter() - t0) * 1000
         # 4) ego
-        if self.mode == "M1" or cmd is None:
-            nxt = self.ego_log.at(self.t + dt)
-            a_log = (nxt["v"] - self.ego.v) / dt
-            self.ego.x, self.ego.y, self.ego.yaw, self.ego.v = nxt["x"], nxt["y"], nxt["yaw"], nxt["v"]
-            self.ego.a, self.ego.yaw_rate = a_log, (nxt["yaw"] - ego["yaw"]) / dt
-        else:
-            self.ego.step(cmd["steer"], cmd["accel"], dt)
+        self.advance_ego(cmd, ego, dt)
         ego = self.ego.state()
         # 5) agent tiến lên t+dt: theo log, hoặc theo IDM (coi ego cũng là vật cản)
         actors = [ego] + [a.as_object() for a in self.agents if a.active]
