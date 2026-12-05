@@ -53,7 +53,7 @@ scenario.json ──▶ RoadFit (carla_sim/road.py): tìm đoạn đường th�
 - **Căn làn** (mặc định bật, tắt bằng `--keep-lanes`): centerline của từng làn trong scenario được thay bằng tâm làn thật của CARLA (Town12 rộng 3.25 m, scenario dùng 3.5 m). Gốc s = 0 và độ dài làn được giữ nguyên, vì NPC được đặt theo `s0` (B41).
 - **Bộ điều khiển cấp thấp** (`AccelController`): cùng công thức với `RccDriver.cs` bên Unity, gồm feedforward `a/A_max` và PI trên gia tốc đo được (lọc 80 ms); `steer = −δ/δ_max`.
 - **Chạy đà**: trước t = 0, ego chạy đều v0 trong 1.5 s (constant velocity) để bánh xe lăn sẵn, giống B30 bên Unity.
-- **Va chạm**: vẫn dùng hộp L×W của Python (giống sim 2D) để chấm điểm. Ngoài ra `sensor.other.collision` báo va chạm theo mesh, ghi ở `report["carla"]["carla_collisions"]`. Agent đã chạm mesh thì bị tắt va chạm (B40).
+- **Va chạm**: vẫn dùng hộp L×W của Python (giống sim 2D) để chấm điểm. Ngoài ra `sensor.other.collision` báo va chạm theo mesh, ghi ở `report["carla"]["carla_collisions"]`. Agent đã chạm mesh thì "gặp tai nạn" giống Unity: bỏ quỹ đạo log, trượt dừng, xe hai bánh và người ngã xuống, ô tô dừng lại và thành vật cản (B45). Đây chỉ là phần hình, metrics vẫn tính như sim 2D.
 
 ## Giới hạn hiện tại
 

@@ -48,10 +48,12 @@ Trạng thái gồm 🟢 đã sửa (có bằng chứng), 🟡 vá tạm, 🔴 c
 | B37 | RCC + planner | Cùng input, RCC cho 2 kết cục khác nhau (hủy đổi làn hay không) | 🔴 |
 | B38 | Unity vs sim 2D | `cut_in` M2 kinematic: Unity báo 1 va chạm, sim Python báo 0 (cách nhau 0.23 m) | 🔴 chưa rõ nguyên nhân |
 | B39 | CARLA | `Transform.transform(p)` của CARLA 1.0 sửa luôn `p`: tâm hộp ego cộng dồn tọa độ thế giới mỗi bước | 🟢 truyền bản sao |
-| B40 | CARLA | Agent kinematic đẩy ego sau va chạm (giống B32), gia tốc nhảy −15 m/s², jerk 220 m/s³ | 🟢 tắt va chạm agent sau lần chạm mesh đầu |
+| B40 | CARLA | Agent kinematic đẩy ego sau va chạm (giống B32), gia tốc nhảy −15 m/s², jerk 220 m/s³ | 🟢 thay bằng hiệu ứng tai nạn (B45) |
 | B41 | CARLA | Làn căn theo map kéo dài 40 m về sau, NPC đặt theo `s0` bị dời lùi 40 m (ego húc NPC lúc chạy đà) | 🟢 giữ gốc s = 0 |
 | B42 | CARLA | Sync mode gần tất định: 2/3 lần trùng (< 1 cm), 1/3 lệch 0.24 m từ t = 0.2 s; va chạm khuếch đại thành 3 m | 🔴 chạy `--repeat` |
 | B43 | CARLA vs sim 2D | `wrong_way`: CARLA va chạm (t = 8.7 s), sim 2D suýt chạm (0.043 m). Rẽ nhánh do vật lý thật, cùng kiểu B37/B38 | ⚪ kịch bản sát ngưỡng |
+| B45 | CARLA | Sau bản vá B40, xe máy tông đuôi rồi đi xuyên qua ego (cậu báo) | 🟢 tai nạn kiểu Unity + không trượt xuyên ego |
+| B46 | lift 3D | Xe buýt đứng yên (#20, clip02) quay ngược đầu / lật hướng qua lại: yaw lấy từ nhiễu vận tốc | 🔴 |
 | B44 | test | `test_av_handles_lead_brake[M2]` fail sẵn ở v0.1: test đòi 0 va chạm, nhưng từ B33/B34 sim 2D có va chạm đuôi t = 22.75 s với xe máy log_replay | 🟢 test theo video mẫu |
 | B16 | buildphase | `SahiDetector` dùng `half=True`, ultralytics 8.4 báo deprecated ở mỗi lần gọi | 🟡 tắt half bên adastest |
 
@@ -548,3 +550,19 @@ Bộ điều khiển cấp thấp giống `RccDriver.cs`: `u = a/A_max + kp·(a 
 - `tests/test_core.py::test_av_handles_lead_brake[M2]` đòi `collisions == 0`, nhưng ở commit v0.1 sim 2D cho 1 va chạm (t = 22.75 s, xe máy #2 `log_replay`, `zone = rear`). Kết quả này đã ghi ở bảng "Kết quả sau khi sửa" của B33/B34, nhưng test chưa được cập nhật.
 - Đã kiểm bằng `git stash`: test vẫn fail khi chưa có code CARLA.
 - **Quyết định (cậu, 05/12):** video mẫu có va chạm này nên coi là kết quả đúng. Test M2 giờ đòi đúng 1 va chạm `(id 2, rear, log_replay)`; M3 vẫn đòi 0 va chạm.
+
+## B45: 🟢 CARLA: xe máy tông đuôi rồi đi xuyên qua ego
+
+- **Hiện tượng (cậu báo, video `lead_brake` M2):** xe máy #2 tông đuôi ego rồi đi xuyên qua xe.
+- **Nguyên nhân 1:** bản vá B40 chỉ `set_collisions(False)` rồi để agent tiếp tục theo quỹ đạo log (14 m/s), trong khi ego đang chạy 6.5 m/s.
+- **Sửa 1:** chuyển `StartCrash`/`CrashTick` của Unity (`ScenarioPlayer.cs:888`) sang `carla_sim/world.py:_start_crashes`/`_crash_tick`. Khi chạm **mesh**, agent bỏ log và trượt dừng với `v -= 6·dt`. Xe hai bánh đổ nghiêng (roll), người ngã sấp (pitch), tới 90° với tốc độ 220°/s. Xe hai bánh và người tắt va chạm; ô tô giữ va chạm và thành vật cản đứng yên. Đây chỉ là phần hình: agent bên Python vẫn chạy như sim 2D nên metrics không đổi (score 0.208).
+- **Nguyên nhân 2 (lộ ra sau sửa 1):** trượt theo hướng của agent với tốc độ lúc chạm (13.7 m/s) vẫn làm xe máy chui qua gầm ego (x: 292 → 298 trong khi ego 294 → 297.5), rồi tới 24.6 s ego lại cán qua chiếc xe đang nằm. Bản Unity cũng có lỗi này, chỉ chưa ai thấy.
+- **Sửa 2:** khi ego còn sát phía trước theo hướng trượt (`0 < s_rel < (L_e + L_a)/2 + 0.5`, lệch ngang `< (W_e + W_a)/2`), tốc độ trượt bị giới hạn `v ≤ max(0, v_ego·cos(ψ_ego − ψ_agent))`. Sau khi sửa: xe máy dừng ở x = 296.4 sau đuôi ego, ego chạy tiếp.
+- **Còn thiếu:** chưa có ragdoll và chưa tách người khỏi xe (người lái là một phần mesh của mô tô CARLA). Hướng ngã chọn theo `crc32(id)`, không theo hướng lực va chạm.
+
+## B46: 🔴 Xe đứng yên bị lật hướng (yaw lấy từ nhiễu vị trí)
+
+- **Hiện tượng (lộ ra trong video CARLA của `clip02` M3, t = 12 s):** xe buýt #20 nằm ở làn xuôi bên phải ego nhưng quay đầu về phía camera.
+- **Bằng chứng** (`scenarios/generated/clip02.json`, agent 20, 133 mẫu từ t = 7.8 đến 21 s): x đầu và x cuối đều là 170.3 (xe đứng yên), nhưng x dao động trong khoảng 169.5–173.9 m. Có 45/133 mẫu có `v > 1.0` (tối đa 1.73 m/s). yaw nhảy qua lại giữa ≈ 0 (−6.2) và ≈ π (−3.5), trung vị là −3.14.
+- **Nguyên nhân:** `pipeline/lift3d.py:102` → `heading_from_velocity(v_min = 1.0)` (`pipeline/smoothing.py:74`). Sai số khoảng cách khi nâng 2D→3D (B07) làm vị trí của xe đứng yên dao động khoảng 4 m, nên vận tốc "giả" vượt v_min ở 1/3 số mẫu. Hướng của các mẫu đó (lúc tiến, lúc lùi) bị coi là hướng xe.
+- **Hướng sửa (chưa làm):** track có quãng đường thực nhỏ (ví dụ `|x_cuối − x_đầu| < 3 m` và v trung vị < v_min) thì lấy yaw theo hướng của làn nó đang đứng. `export.py` đã có cơ chế suy chiều làn ở dòng 89–104. Ngoài ra nên có `min_run` theo thời gian (≥ 1 s) thay vì 3 mẫu.

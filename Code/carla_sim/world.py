@@ -28,6 +28,7 @@ from .frame import AccelController, carla_to_rh
 from .road import RoadFit
 
 EGO_BP = "vehicle.lincoln.mkz"
+TWO_WHEEL = {"motorbike", "motorcycle", "bicycle"}
 BASE_TYPE = {"car": "car", "motorbike": "motorcycle", "motorcycle": "motorcycle", "bicycle": "bicycle",
              "bus": "bus", "truck": "truck", "van": "van"}
 LIGHT_COLOR = {"red": carla.Color(255, 0, 0), "yellow": carla.Color(255, 200, 0), "green": carla.Color(0, 255, 0),
@@ -68,7 +69,7 @@ class CarlaSimulator(Simulator):
         self.actors: dict = {}  # agent id -> carla actor
         self.carla_collisions: list[dict] = []
         self._mesh_seen: set = set()
-        self._ghosted: set = set()
+        self._crash: dict = {}  # agent id -> trạng thái tai nạn (chỉ phần hình)
         self._frame_t: dict = {}
         self._video = None
         self._cam_q = None
@@ -203,6 +204,10 @@ class CarlaSimulator(Simulator):
     def _sync_agents(self):
         alive = set()
         for a in self.agents:
+            if a.id in self._crash:
+                alive.add(a.id)  # đã tai nạn: nằm lại trên đường, không theo log nữa
+                self._crash_tick(a.id, self.dt)
+                continue
             if not a.active:
                 continue
             alive.add(a.id)
@@ -226,18 +231,58 @@ class CarlaSimulator(Simulator):
         self._mesh_seen.add(key)
         self.carla_collisions.append({"frame": ev.frame, "other": other.type_id, "id": aid})
 
-    def _ghost_collided(self):
-        """Agent kinematic đã chạm mesh ego thì tắt va chạm vật lý của nó (như B32 bên Unity, BUG_LOG B40).
+    def _start_crashes(self):
+        """Agent chạm mesh ego thì bỏ quỹ đạo log và "gặp tai nạn", giống StartCrash bên Unity (BUG_LOG B32, B35, B45).
 
-        Agent kinematic có khối lượng vô hạn, nếu không tắt thì nó cứ đẩy ego theo quỹ đạo log, làm gia tốc ego
-        nhảy tới −15 m/s² và hỏng metrics comfort của phần còn lại của bài. Chỉ tắt sau khi MESH chạm (không theo
-        hộp L×W của Python) để vẫn đo được va chạm mesh, dùng đối chiếu với va chạm hộp (B38).
+        Agent kinematic có khối lượng vô hạn: nếu cứ chạy theo log thì đẩy ego (gia tốc −15 m/s², B40), còn nếu chỉ tắt
+        va chạm thì nó đi xuyên qua xe (B45). Nên giống Unity:
+          - trượt dừng dọc hướng lúc chạm: v -= 6·dt
+          - xe hai bánh đổ nghiêng (roll), người ngã sấp (pitch), tới 90° với tốc độ 220°/s
+          - xe hai bánh và người tắt va chạm (nhẹ, không chặn được ego); ô tô/xe tải giữ va chạm, thành vật cản đứng yên
+        Chỉ đổi phần hình bên CARLA. Agent bên Python vẫn chạy theo log/IDM như sim 2D, để metrics so được với sim 2D.
+        Kích hoạt theo va chạm MESH (không theo hộp L×W) để hình khớp với lúc hai xe thật sự chạm nhau.
         """
         hit = {c["id"] for c in self.carla_collisions if c["id"] is not None}
-        for aid in hit - self._ghosted:
-            if aid in self.actors:
+        for aid in hit - set(self._crash):
+            if aid not in self.actors:
+                continue
+            a = next(x for x in self.agents if x.id == aid)
+            st = a.state or {"x": 0.0, "y": 0.0, "yaw": 0.0, "v": 0.0}
+            light = a.cls in TWO_WHEEL or a.cls == "pedestrian"
+            self._crash[aid] = {"x": st["x"], "y": st["y"], "yaw": st["yaw"], "v": st["v"], "clock": 0.0,
+                                "cls": a.cls, "L": a.L, "W": a.W, "side": 1.0 if (zlib.crc32(str(aid).encode()) & 1) else -1.0}
+            if light:
                 self.actors[aid][0].set_collisions(False)
-                self._ghosted.add(aid)
+
+    def _crash_tick(self, aid, dt: float):
+        c = self._crash[aid]
+        actor, zo = self.actors[aid]
+        c["clock"] += dt
+        c["v"] = max(0.0, c["v"] - 6.0 * dt)
+        # Không trượt xuyên ego (tông đuôi: xe máy 14 m/s, ego 6.5 m/s). Khi ego còn sát phía trước theo hướng trượt,
+        # tốc độ trượt không vượt tốc độ của ego dọc hướng đó: s_rel = (ego − agent)·hướng, gần = s_rel < (L_e + L_a)/2 + 0.5
+        cy, sy = math.cos(c["yaw"]), math.sin(c["yaw"])
+        s_rel = (self.ego.x - c["x"]) * cy + (self.ego.y - c["y"]) * sy
+        lat = abs(-(self.ego.x - c["x"]) * sy + (self.ego.y - c["y"]) * cy)
+        if 0 < s_rel < (self.ego.p.length + c["L"]) / 2 + 0.5 and lat < (self.ego.p.width + c["W"]) / 2:
+            c["v"] = min(c["v"], max(0.0, self.ego.v * math.cos(self.ego.yaw - c["yaw"])))
+        c["x"] += c["v"] * math.cos(c["yaw"]) * dt
+        c["y"] += c["v"] * math.sin(c["yaw"]) * dt
+        tilt = min(c["clock"] * 220.0, 90.0)
+        ext = actor.bounding_box.extent
+        r = math.radians(tilt)
+        pitch = roll = 0.0
+        if c["cls"] in TWO_WHEEL:
+            roll = c["side"] * tilt
+            z = ext.y * math.sin(r)  # gốc ở sát đất: nằm nghiêng thì nhấc lên nửa bề ngang để khỏi chìm
+        elif c["cls"] == "pedestrian":
+            pitch = -tilt
+            z = zo * math.cos(r) + ext.x * math.sin(r)  # gốc ở giữa thân: hạ dần xuống còn nửa bề dày
+        else:
+            z = zo
+        tf = self.fit.transform(c["x"], c["y"], c["yaw"], z_off=z)
+        tf.rotation = carla.Rotation(pitch=pitch, yaw=tf.rotation.yaw, roll=roll)
+        actor.set_transform(tf)
 
     # ---------------------------------------------------------------- vòng lặp
     def _read_ego(self):
@@ -272,8 +317,8 @@ class CarlaSimulator(Simulator):
         return frame
 
     def advance_ego(self, cmd, ego, dt):
+        self._start_crashes()
         self._sync_agents()
-        self._ghost_collided()
         if self.draw:
             self._draw(cmd)
         if not self.ego_physics or cmd is None:

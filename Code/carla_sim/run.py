@@ -5,6 +5,7 @@ Cần server CARLA đang chạy (CarlaUnreal.exe, cổng 2000).
     python -m carla_sim.run scenarios/handmade/lead_brake.json --mode M3
     python -m carla_sim.run scenarios/handmade/cut_in.json --mode M2 --video runs/cut_in.mp4
     python -m carla_sim.run scenarios/generated/clip02.json --mode M3 --map Town12 --no-render
+    python -m carla_sim.run scenarios/handmade/cut_in.json --mode M2 --preset than_trong --set longitudinal.time_gap=2.5
 
 Kết quả: <out>/report.json (thêm mục "carla"), <out>/log.parquet, <out>/video.mp4 nếu có --video.
 Map đổi thì server phải load lại (~30 s). Đoạn đường chọn cho scenario được cache ở carla_sim/segments.json.
@@ -21,6 +22,7 @@ import carla
 import pandas as pd
 
 from av_stack import AVStack
+from av_stack.stack import PARAM_SPEC, PRESETS
 from eval import metrics
 from pipeline.export import load
 from sim.world import MODES
@@ -70,8 +72,21 @@ def main(argv=None):
     ap.add_argument("--no-draw", action="store_true", help="không vẽ path AV và đèn giao thông")
     ap.add_argument("--keep-lanes", action="store_true", help="giữ làn gốc của scenario, không căn theo làn CARLA")
     ap.add_argument("--refresh-segment", action="store_true", help="dò lại đoạn đường, bỏ qua cache")
+    ap.add_argument("--preset", choices=list(PRESETS), help="bộ tham số AV có sẵn (av_stack/stack.py: PRESETS)")
+    ap.add_argument("--set", nargs="+", default=[], metavar="KEY=VAL",
+                    help="đổi tham số AV, ví dụ longitudinal.time_gap=2.5 (danh sách: --list-params)")
+    ap.add_argument("--list-params", action="store_true", help="in các tham số AV chỉnh được rồi thoát")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args(argv)
+    if a.list_params:
+        for d in AVStack().describe_params():
+            print(f"{d['key']:28} {d['value']:7.2f}  [{d['min']}, {d['max']}]  {d['label']}")
+        return
+    av = AVStack()
+    try:
+        av.set_params({k: float(v) for k, v in (kv.split("=", 1) for kv in a.set)} or None, a.preset)
+    except (KeyError, ValueError) as e:
+        ap.error(f"--set sai: {e}. Xem --list-params")
 
     scn = load(a.scenario)
     name = os.path.splitext(os.path.basename(a.scenario))[0]
@@ -81,10 +96,11 @@ def main(argv=None):
     if video and a.no_render:
         ap.error("--video cần render")
     client = connect(a.host, a.port, a.map)
-    sim, report = run(client, scn, a.mode, a.dt, a.verbose, draw=not a.no_draw, video=video,
+    sim, report = run(client, scn, a.mode, a.dt, a.verbose, av=av, draw=not a.no_draw, video=video,
                       render=not a.no_render, refresh_segment=a.refresh_segment, align_lanes=not a.keep_lanes,
                       camera_profile=a.camera_profile)
     report["scenario"] = a.scenario
+    report["av_params"] = {d["key"]: d["value"] for d in av.describe_params()}
     pd.DataFrame(sim.log).to_parquet(os.path.join(out, "log.parquet"), index=False)
     with open(os.path.join(out, "report.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, indent=2, ensure_ascii=False, default=float)
